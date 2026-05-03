@@ -12,7 +12,7 @@ import { ToolActionsGroup } from '@/components/ai-elements/tool-actions-group';
 import { MediaPreview } from './MediaPreview';
 import { DiffSummary } from './DiffSummary';
 import { Button } from "@/components/ui/button";
-import { Copy, Check, CaretDown, CaretUp, CaretRight, PushPin, DownloadSimple } from "@/components/ui/icon";
+import { Copy, Check, CaretDown, CaretUp, CaretRight, PushPin, DownloadSimple, ArrowClockwise } from "@/components/ui/icon";
 import { FileAttachmentDisplay } from './FileAttachmentDisplay';
 import { ImageGenConfirmation } from './ImageGenConfirmation';
 import { ImageGenCard } from './ImageGenCard';
@@ -23,6 +23,13 @@ import { SPECIES_IMAGE_URL, EGG_IMAGE_URL, RARITY_BG_GRADIENT, type Species, typ
 import { parseDBDate } from '@/lib/utils';
 import { usePanel } from '@/hooks/usePanel';
 import type { PlannerOutput } from '@/types';
+import {
+  getChannelIcon,
+  getStatusLabel,
+  getStatusColorClass,
+  decodeBridgeMeta as parseBridgeMeta,
+} from '@/lib/bridge/message-meta';
+import type { BridgeMessageMeta, BridgeMessageStatus } from '@/lib/bridge/message-meta';
 
 interface ImageGenRequest {
   prompt: string;
@@ -535,6 +542,7 @@ export const MessageItem = memo(function MessageItem({ message, sessionId, isAss
   const [isExpanded, setIsExpanded] = useState(false);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  const [isRetrying, setIsRetrying] = useState(false);
 
   // Preview wiring for DiffSummary (Phase 2.3). Clicking a previewable row
   // opens the artifact panel on that file. setPreviewSource auto-flips
@@ -558,6 +566,35 @@ export const MessageItem = memo(function MessageItem({ message, sessionId, isAss
     }
     return { files: [] as FileAttachment[], displayText: text };
   }, [text, isUser]);
+
+  // Parse bridge metadata for remote messages
+  const bridgeMeta = useMemo(() => {
+    return parseBridgeMeta(message.content);
+  }, [message.content]);
+
+  const channelIcon = bridgeMeta ? getChannelIcon(bridgeMeta.channelType) : null;
+
+  // Handle retry for failed remote messages
+  const handleRetry = useCallback(async () => {
+    if (!bridgeMeta || !sessionId || isRetrying) return;
+
+    setIsRetrying(true);
+    try {
+      // Copy original text to clipboard for easy retry
+      if (bridgeMeta.originalText) {
+        await navigator.clipboard.writeText(bridgeMeta.originalText);
+        // Show a subtle notification
+        alert('消息内容已复制到剪贴板，请在输入框中粘贴后重新发送。');
+      } else {
+        alert('无法获取原始消息内容，请手动复制重试。');
+      }
+    } catch (err) {
+      console.error('[MessageItem] Failed to copy to clipboard:', err);
+      alert('复制失败，请手动复制消息内容重试。');
+    } finally {
+      setIsRetrying(false);
+    }
+  }, [bridgeMeta, sessionId, message.id, isRetrying]);
 
   useEffect(() => {
     if (isUser && contentRef.current) {
@@ -628,6 +665,21 @@ export const MessageItem = memo(function MessageItem({ message, sessionId, isAss
           const allMedia = pairedTools.flatMap(t => t.media || []);
           return allMedia.length > 0 ? <MediaPreview media={allMedia} /> : null;
         })()}
+
+        {/* Bridge message badge for remote messages */}
+        {isUser && bridgeMeta && channelIcon && (
+          <div className="flex items-center gap-2 mb-2 text-xs text-muted-foreground">
+            <span className="flex items-center gap-1">
+              <span>{channelIcon.icon}</span>
+              <span>来自 {channelIcon.name}</span>
+            </span>
+            {bridgeMeta.status && (
+              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium ${getStatusColorClass(bridgeMeta.status)}`}>
+                {getStatusLabel(bridgeMeta.status)}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Text content */}
         {displayText && (
@@ -758,6 +810,19 @@ export const MessageItem = memo(function MessageItem({ message, sessionId, isAss
         {!isUser && <span className="text-xs text-muted-foreground/50">{timestamp}</span>}
         {!isUser && tokenUsage && <TokenUsageDisplay usage={tokenUsage} />}
         {displayText && <CopyButton text={displayText} />}
+        {/* Retry button for failed remote messages */}
+        {isUser && bridgeMeta && bridgeMeta.status === 'failed' && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleRetry}
+            disabled={isRetrying}
+            className="flex items-center gap-1 text-xs text-destructive hover:text-destructive hover:bg-destructive/10 h-auto px-1.5 py-0.5"
+          >
+            <ArrowClockwise size={12} className={isRetrying ? 'animate-spin' : ''} />
+            <span>重试</span>
+          </Button>
+        )}
       </div>
     </AIMessage>
       </div>

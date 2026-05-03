@@ -15,6 +15,7 @@ import { streamClaude } from '../claude-client';
 import {
   addMessage,
   getMessages,
+  getMessageById,
   acquireSessionLock,
   renewSessionLock,
   releaseSessionLock,
@@ -25,7 +26,10 @@ import {
   getSession,
   getSetting,
   getDefaultProviderId,
+  updateMessageContent,
 } from '../db';
+import type { BridgeMessageMeta } from './message-meta';
+import { encodeBridgeMeta, injectBridgeMeta, updateBridgeMetaStatus } from './message-meta';
 import { resolveProvider as resolveProviderUnified } from '../provider-resolver';
 import { loadCodePilotMcpServers, loadAllMcpServers } from '../mcp-loader';
 import { assembleContext } from '../context-assembler';
@@ -68,6 +72,8 @@ export interface ConversationResult {
   permissionRequests: PermissionRequestInfo[];
   /** SDK session ID captured from status/result events, for session resume */
   sdkSessionId: string | null;
+  /** The user message ID that was saved to DB, for status updates */
+  userMessageId: string | null;
 }
 
 /**
@@ -93,6 +99,7 @@ export async function processMessage(
   files?: FileAttachment[],
   onPartialText?: OnPartialText,
   onToolEvent?: OnToolEvent,
+  bridgeMeta?: BridgeMessageMeta,
 ): Promise<ConversationResult> {
   const sessionId = binding.codepilotSessionId;
 
@@ -107,6 +114,7 @@ export async function processMessage(
       errorMessage: 'Session is busy processing another request',
       permissionRequests: [],
       sdkSessionId: null,
+      userMessageId: null,
     };
   }
 
@@ -117,6 +125,8 @@ export async function processMessage(
     try { renewSessionLock(sessionId, lockId, 600); } catch { /* best effort */ }
   }, 60_000);
 
+  let userMessageId: string | null = null;
+
   try {
     // Resolve session early — needed for workingDirectory and provider resolution
     const session = getSession(sessionId);
@@ -125,6 +135,7 @@ export async function processMessage(
     // <!--files:JSON--> format as the desktop chat route, so the UI can render them.
     // Also attach filePath to the file objects so streamClaude() can reuse
     // on-disk copies (matching the desktop route behavior, preventing duplicate writes).
+    // Additionally, inject bridge meta for remote messages to show source channel.
     let savedContent = text;
     if (files && files.length > 0) {
       const workDir = binding.workingDirectory || session?.working_directory || '';
@@ -153,7 +164,14 @@ export async function processMessage(
         savedContent = `[${files.length} image(s) attached] ${text}`;
       }
     }
-    addMessage(sessionId, 'user', savedContent);
+
+    // Inject bridge metadata for remote messages to track source and status
+    if (bridgeMeta) {
+      savedContent = injectBridgeMeta(savedContent, bridgeMeta);
+    }
+
+    const savedMsg = addMessage(sessionId, 'user', savedContent);
+    userMessageId = savedMsg.id;
 
     // Resolve provider via unified resolver.
     // Priority chain:
@@ -272,10 +290,38 @@ export async function processMessage(
       },
     });
 
+    // Update message status to 'running' when processing starts
+    let currentMsgContent = savedMsg.content;
+    if (bridgeMeta && userMessageId) {
+      try {
+        const runningContent = updateBridgeMetaStatus(currentMsgContent, 'running');
+        updateMessageContent(userMessageId, runningContent);
+        currentMsgContent = runningContent;
+      } catch { /* best effort */ }
+    }
+
     // Consume the stream server-side (replicate collectStreamResponse pattern).
     // Permission requests are forwarded immediately via the callback during streaming
     // because the stream blocks until permission is resolved — we can't wait until after.
-    return await consumeStream(stream, sessionId, onPermissionRequest, onPartialText, onToolEvent);
+    const result = await consumeStream(stream, sessionId, onPermissionRequest, onPartialText, onToolEvent);
+
+    // Update message status based on result
+    if (bridgeMeta && userMessageId) {
+      try {
+        // Re-fetch the latest message content from database to ensure we have the current state
+        const latestMsg = getMessageById(userMessageId);
+        const contentToUpdate = latestMsg ? latestMsg.content : currentMsgContent;
+        const finalStatus: 'completed' | 'failed' = result.hasError ? 'failed' : 'completed';
+        const finalContent = updateBridgeMetaStatus(
+          contentToUpdate,
+          finalStatus,
+          result.hasError ? result.errorMessage : undefined
+        );
+        updateMessageContent(userMessageId, finalContent);
+      } catch { /* best effort */ }
+    }
+
+    return { ...result, userMessageId };
   } finally {
     clearInterval(renewalInterval);
     releaseSessionLock(sessionId, lockId);
@@ -527,6 +573,7 @@ async function consumeStream(
       errorMessage,
       permissionRequests,
       sdkSessionId: capturedSdkSessionId,
+      userMessageId: null,
     };
   } catch (e) {
     // Best-effort save on stream error
@@ -567,6 +614,7 @@ async function consumeStream(
       errorMessage: isAbort ? 'Task stopped by user' : (e instanceof Error ? e.message : 'Stream consumption error'),
       permissionRequests,
       sdkSessionId: capturedSdkSessionId,
+      userMessageId: null,
     };
   }
 }

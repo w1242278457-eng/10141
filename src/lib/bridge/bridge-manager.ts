@@ -31,6 +31,8 @@ import {
 } from './security/validators';
 import { ChannelPluginAdapter } from '../channels/channel-plugin-adapter';
 import type { FeishuChannelPlugin } from '../channels/feishu';
+import type { BridgeMessageMeta } from './message-meta';
+import type { ChannelType } from './types';
 
 /**
  * Extract the real platform chat_id from a potentially synthetic thread-session address.
@@ -209,6 +211,42 @@ interface BridgeManagerState {
   /** Per-session processing chains for concurrency control */
   sessionLocks: Map<string, Promise<void>>;
   autoStartChecked: boolean;
+  /** Processed message keys for deduplication: channelType:chatId:messageId -> timestamp */
+  processedMessageKeys: Map<string, number>;
+}
+
+/** Generate a unique key for message deduplication */
+function getMessageDedupKey(channelType: string, chatId: string, messageId: string): string {
+  return `${channelType}:${chatId}:${messageId}`;
+}
+
+/** Check if a message has been processed recently (within 24 hours) */
+function isMessageProcessed(channelType: string, chatId: string, messageId: string): boolean {
+  const state = getState();
+  const key = getMessageDedupKey(channelType, chatId, messageId);
+  const timestamp = state.processedMessageKeys.get(key);
+  if (!timestamp) return false;
+  // Consider messages processed within last 24 hours as duplicates
+  const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+  return Date.now() - timestamp < TWENTY_FOUR_HOURS;
+}
+
+/** Mark a message as processed */
+function markMessageProcessed(channelType: string, chatId: string, messageId: string): void {
+  const state = getState();
+  const key = getMessageDedupKey(channelType, chatId, messageId);
+  state.processedMessageKeys.set(key, Date.now());
+
+  // Periodically clean up old entries (when size exceeds 1000)
+  if (state.processedMessageKeys.size > 1000) {
+    const now = Date.now();
+    const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+    for (const [k, ts] of state.processedMessageKeys.entries()) {
+      if (now - ts > TWENTY_FOUR_HOURS) {
+        state.processedMessageKeys.delete(k);
+      }
+    }
+  }
 }
 
 function getState(): BridgeManagerState {
@@ -223,11 +261,16 @@ function getState(): BridgeManagerState {
       activeTasks: new Map(),
       sessionLocks: new Map(),
       autoStartChecked: false,
+      processedMessageKeys: new Map(),
     };
   }
   // Backfill sessionLocks for states created before this field existed
   if (!g[GLOBAL_KEY].sessionLocks) {
     g[GLOBAL_KEY].sessionLocks = new Map();
+  }
+  // Backfill processedMessageKeys for states created before this field existed
+  if (!g[GLOBAL_KEY].processedMessageKeys) {
+    g[GLOBAL_KEY].processedMessageKeys = new Map();
   }
   return g[GLOBAL_KEY];
 }
@@ -598,6 +641,17 @@ async function handleMessage(
 
   if (!text && !hasAttachments) { ack(); return; }
 
+  // Deduplication check — skip if this message was already processed
+  // This prevents duplicate messages when the bridge reconnects after a brief disconnection
+  if (isMessageProcessed(adapter.channelType, msg.address.chatId, msg.messageId)) {
+    console.log(`[bridge-manager] Skipping duplicate message: ${adapter.channelType}:${msg.address.chatId}:${msg.messageId.slice(0, 8)}...`);
+    ack();
+    return;
+  }
+
+  // Mark message as processed early to prevent race conditions
+  markMessageProcessed(adapter.channelType, msg.address.chatId, msg.messageId);
+
   // Regular message — route to conversation engine
   const binding = router.resolve(msg.address);
 
@@ -777,6 +831,17 @@ async function handleMessage(
       }
     }
 
+    // Prepare bridge metadata for tracking message source and status
+    const bridgeMeta: BridgeMessageMeta = {
+      channelType: binding.channelType as ChannelType,
+      chatId: msg.address.chatId,
+      messageId: msg.messageId,
+      status: 'queued',
+      timestamp: Date.now(),
+      originalText: text,
+      retryCount: 0,
+    };
+
     const result = await engine.processMessage(binding, promptText, async (perm) => {
       await broker.forwardPermissionRequest(
         adapter,
@@ -788,7 +853,7 @@ async function handleMessage(
         perm.suggestions,
         msg.messageId,
       );
-    }, taskAbort.signal, hasAttachments ? msg.attachments : undefined, onPartialText, onToolEvent);
+    }, taskAbort.signal, hasAttachments ? msg.attachments : undefined, onPartialText, onToolEvent, bridgeMeta);
 
     // Await any in-flight card creation before checking cardMessageId,
     // preventing race where processMessage() returns before create() resolves.

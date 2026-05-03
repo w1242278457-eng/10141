@@ -2324,6 +2324,32 @@ export function listChannelBindings(channelType?: ChannelType): ChannelBinding[]
   }));
 }
 
+export function getChannelBindingBySessionId(sessionId: string): ChannelBinding | undefined {
+  const db = getDb();
+  const row = db.prepare(
+    'SELECT * FROM channel_bindings WHERE codepilot_session_id = ? LIMIT 1'
+  ).get(sessionId) as {
+    id: string; channel_type: string; chat_id: string; codepilot_session_id: string;
+    sdk_session_id: string; working_directory: string; model: string; mode: string;
+    provider_id: string; active: number; created_at: string; updated_at: string;
+  } | undefined;
+  if (!row) return undefined;
+  return {
+    id: row.id,
+    channelType: row.channel_type as ChannelType,
+    chatId: row.chat_id,
+    codepilotSessionId: row.codepilot_session_id,
+    sdkSessionId: row.sdk_session_id,
+    workingDirectory: row.working_directory,
+    model: row.model,
+    mode: row.mode as 'code' | 'plan' | 'ask',
+    providerId: row.provider_id || undefined,
+    active: row.active === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 export function updateChannelBinding(
   id: string,
   updates: Partial<Pick<ChannelBinding, 'sdkSessionId' | 'workingDirectory' | 'model' | 'mode' | 'providerId' | 'active'>>,

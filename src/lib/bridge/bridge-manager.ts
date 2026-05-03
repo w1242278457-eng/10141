@@ -31,6 +31,8 @@ import {
 } from './security/validators';
 import { ChannelPluginAdapter } from '../channels/channel-plugin-adapter';
 import type { FeishuChannelPlugin } from '../channels/feishu';
+import type { BridgeMessageMeta } from './message-meta';
+import type { ChannelType } from './types';
 
 /**
  * Extract the real platform chat_id from a potentially synthetic thread-session address.
@@ -777,6 +779,17 @@ async function handleMessage(
       }
     }
 
+    // Prepare bridge metadata for tracking message source and status
+    const bridgeMeta: BridgeMessageMeta = {
+      channelType: binding.channelType as ChannelType,
+      chatId: msg.address.chatId,
+      messageId: msg.messageId,
+      status: 'queued',
+      timestamp: Date.now(),
+      originalText: text,
+      retryCount: 0,
+    };
+
     const result = await engine.processMessage(binding, promptText, async (perm) => {
       await broker.forwardPermissionRequest(
         adapter,
@@ -788,7 +801,7 @@ async function handleMessage(
         perm.suggestions,
         msg.messageId,
       );
-    }, taskAbort.signal, hasAttachments ? msg.attachments : undefined, onPartialText, onToolEvent);
+    }, taskAbort.signal, hasAttachments ? msg.attachments : undefined, onPartialText, onToolEvent, bridgeMeta);
 
     // Await any in-flight card creation before checking cardMessageId,
     // preventing race where processMessage() returns before create() resolves.

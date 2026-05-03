@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   Trash,
@@ -23,6 +23,8 @@ import { PromptDialog } from "@/components/ui/prompt-dialog";
 import { cn } from "@/lib/utils";
 import type { ChatSession } from "@/types";
 import type { TranslationKey } from "@/i18n";
+import type { ChannelType, ChannelIconInfo } from "@/lib/bridge/message-meta";
+import { CHANNEL_ICONS } from "@/lib/bridge/message-meta";
 
 interface SessionListItemProps {
   session: ChatSession;
@@ -62,7 +64,28 @@ export function SessionListItem({
 }: SessionListItemProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [channelBinding, setChannelBinding] = useState<{ channel_type: ChannelType; chat_id: string } | null>(null);
   const showActions = isHovered || menuOpen || isDeleting;
+
+  // Fetch channel binding for this session to show source indicator
+  useEffect(() => {
+    async function fetchChannelBinding() {
+      try {
+        const res = await fetch(`/api/bridge/sessions/${session.id}/binding`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.binding) {
+            setChannelBinding(data.binding);
+          }
+        }
+      } catch (e) {
+        // Silently ignore - not all sessions have channel bindings
+      }
+    }
+    fetchChannelBinding();
+  }, [session.id]);
+
+  const channelIcon = channelBinding ? CHANNEL_ICONS[channelBinding.channel_type] : null;
 
   return (
     <div
@@ -98,8 +121,13 @@ export function SessionListItem({
           )}
         </span>
         {/* Title — flex-1 + truncate ensures it shrinks */}
-        <span className="flex-1 min-w-0 line-clamp-1 text-[13px] font-medium leading-tight break-all">
-          {session.title}
+        <span className="flex-1 min-w-0 line-clamp-1 text-[13px] font-medium leading-tight break-all flex items-center gap-1">
+          {channelIcon && (
+            <span className="shrink-0 text-muted-foreground/60" title={`来自 ${channelIcon.name}`}>
+              {channelIcon.icon}
+            </span>
+          )}
+          <span>{session.title}</span>
         </span>
         {/* Right area — fixed width, time or dots swap via opacity */}
         <span className="shrink-0 w-[38px] flex items-center justify-end">

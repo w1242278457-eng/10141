@@ -574,10 +574,14 @@ export const MessageItem = memo(function MessageItem({ message, sessionId, isAss
 
   const channelIcon = bridgeMeta ? getChannelIcon(bridgeMeta.channelType) : null;
 
+  // Use ref to track retry state without causing re-renders in callback
+  const isRetryingRef = useRef(false);
+
   // Handle retry for failed remote messages
   const handleRetry = useCallback(async () => {
-    if (!bridgeMeta || !sessionId || isRetrying) return;
+    if (!bridgeMeta || !sessionId || isRetryingRef.current) return;
 
+    isRetryingRef.current = true;
     setIsRetrying(true);
     try {
       // Copy original text to clipboard for easy retry
@@ -592,9 +596,10 @@ export const MessageItem = memo(function MessageItem({ message, sessionId, isAss
       console.error('[MessageItem] Failed to copy to clipboard:', err);
       alert('复制失败，请手动复制消息内容重试。');
     } finally {
+      isRetryingRef.current = false;
       setIsRetrying(false);
     }
-  }, [bridgeMeta, sessionId, message.id, isRetrying]);
+  }, [bridgeMeta, sessionId, message.id]);
 
   useEffect(() => {
     if (isUser && contentRef.current) {

@@ -15,6 +15,7 @@ import { streamClaude } from '../claude-client';
 import {
   addMessage,
   getMessages,
+  getMessageById,
   acquireSessionLock,
   renewSessionLock,
   releaseSessionLock,
@@ -290,10 +291,12 @@ export async function processMessage(
     });
 
     // Update message status to 'running' when processing starts
+    let currentMsgContent = savedMsg.content;
     if (bridgeMeta && userMessageId) {
       try {
-        const runningContent = updateBridgeMetaStatus(savedMsg.content, 'running');
+        const runningContent = updateBridgeMetaStatus(currentMsgContent, 'running');
         updateMessageContent(userMessageId, runningContent);
+        currentMsgContent = runningContent;
       } catch { /* best effort */ }
     }
 
@@ -305,10 +308,12 @@ export async function processMessage(
     // Update message status based on result
     if (bridgeMeta && userMessageId) {
       try {
-        // Re-fetch the latest message content in case it was updated
+        // Re-fetch the latest message content from database to ensure we have the current state
+        const latestMsg = getMessageById(userMessageId);
+        const contentToUpdate = latestMsg ? latestMsg.content : currentMsgContent;
         const finalStatus: 'completed' | 'failed' = result.hasError ? 'failed' : 'completed';
         const finalContent = updateBridgeMetaStatus(
-          savedMsg.content,
+          contentToUpdate,
           finalStatus,
           result.hasError ? result.errorMessage : undefined
         );

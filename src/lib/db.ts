@@ -1174,6 +1174,12 @@ export function addMessage(
   return db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Message;
 }
 
+export function getMessageById(messageId: string): Message | null {
+  const db = getDb();
+  const result = db.prepare('SELECT *, rowid as _rowid FROM messages WHERE id = ?').get(messageId);
+  return result ? (result as Message) : null;
+}
+
 export function updateMessageContent(messageId: string, content: string): number {
   const db = getDb();
   const result = db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(content, messageId);
